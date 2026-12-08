@@ -1,4 +1,4 @@
-const CACHE_NAME = 'dsp-interface-oled-v96-ns256-20261209';
+const CACHE_NAME = 'dsp-interface-oled-v97-idle-20261209';
 const ASSETS = [
   './',
   './index.html',
