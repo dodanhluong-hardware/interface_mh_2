@@ -1,4 +1,4 @@
-const CACHE_NAME = 'dsp-interface-pot-v55-music-mic-decoupled-20261108';
+const CACHE_NAME = 'dsp-interface-oled-v54-music-mic-decoupled-20261108';
 const ASSETS = [
   './',
   './index.html',

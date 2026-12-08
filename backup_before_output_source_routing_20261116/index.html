@@ -57,8 +57,7 @@
           <details class="card output-control-card" open>
             <summary>Điều khiển đầu ra</summary>
             <div class="grid">
-              <label>Âm lượng riêng L / Mid<input id="trim-l" type="range" min="0" max="100" value="100" data-unit="%" disabled /></label>
-              <label>Master Music (núm thiết bị)<input id="l-gain" type="range" min="0" max="100" value="40" disabled /></label>
+              <label>Âm lượng (Gain)<input id="l-gain" type="range" min="0" max="100" value="40" /></label>
             </div>
           </details>
 
@@ -169,8 +168,7 @@
           <details class="card output-control-card" open>
             <summary>Điều khiển đầu ra</summary>
             <div class="grid">
-              <label>Âm lượng riêng R / High<input id="trim-r" type="range" min="0" max="100" value="100" data-unit="%" disabled /></label>
-              <label>Master Music (núm thiết bị)<input id="r-gain" type="range" min="0" max="100" value="40" disabled /></label>
+              <label>Âm lượng (Gain)<input id="r-gain" type="range" min="0" max="100" value="40" /></label>
             </div>
           </details>
 
@@ -216,8 +214,7 @@
           <details class="card output-control-card" open>
             <summary>Điều khiển đầu ra</summary>
             <div class="grid">
-              <label>Âm lượng riêng Sub / Low<input id="trim-sub" type="range" min="0" max="100" value="100" data-unit="%" disabled /></label>
-              <label>Master Music (núm thiết bị)<input id="sub-gain" type="range" min="0" max="100" value="68" disabled /></label>
+              <label>Âm lượng (Gain)<input id="sub-gain" type="range" min="0" max="100" value="68" /></label>
             </div>
           </details>
 
@@ -289,14 +286,14 @@
           <details class="card output-control-card" open>
             <summary>Điều khiển đầu ra</summary>
             <div class="grid">
-              <label>Master Mic (núm thiết bị)<input id="mic-output-gain" type="range" min="0" max="100" value="58" disabled /></label>
+              <label>Âm lượng Mic (Gain)<input id="mic-output-gain" type="range" min="0" max="100" value="58" /></label>
             </div>
           </details>
 
           <details class="card" open>
             <summary>EQ tiền khuếch đại Mic 1 (6 dải)</summary>
             <div class="grid">
-              <label>Âm lượng riêng Mic 1<input id="trim-mic1" type="range" min="0" max="100" value="50" data-unit="%" disabled /></label>
+              <label>Âm lượng riêng Mic 1<input id="mic1-gain" type="range" min="0" max="100" value="50" data-unit="%" /></label>
             </div>
             <div class="eq-panel">
               <div class="eq-chart">
@@ -328,7 +325,7 @@
           <details class="card" open>
             <summary>EQ tiền khuếch đại Mic 2 (6 dải)</summary>
             <div class="grid">
-              <label>Âm lượng riêng Mic 2<input id="trim-mic2" type="range" min="0" max="100" value="50" data-unit="%" disabled /></label>
+              <label>Âm lượng riêng Mic 2<input id="mic2-gain" type="range" min="0" max="100" value="50" data-unit="%" /></label>
             </div>
             <div class="eq-panel">
               <div class="eq-chart">
@@ -464,11 +461,11 @@
           <div class="card system-control-card startup-level-card">
             <div class="system-card-heading">
               <h3>Âm lượng khi bật nguồn</h3>
-              <span id="startup-level-status" class="user-mode-status" role="status">Dùng núm vật lý</span>
+              <span id="startup-level-status" class="user-mode-status" role="status">Chưa đồng bộ</span>
             </div>
             <div class="startup-level-grid">
               <label>AUX
-                <select id="startup-aux-level" disabled>
+                <select id="startup-aux-level">
                   <option value="0">Giữ mức đã lưu</option>
                   <option value="6">0%</option>
                   <option value="7">10%</option>
@@ -480,7 +477,7 @@
                 </select>
               </label>
               <label>Micro
-                <select id="startup-mic-level" disabled>
+                <select id="startup-mic-level">
                   <option value="0">Giữ mức đã lưu</option>
                   <option value="6">0%</option>
                   <option value="7">10%</option>
@@ -493,7 +490,7 @@
               </label>
             </div>
             <button id="btn-startup-level-save" type="button" disabled>Lưu mức khởi động</button>
-            <p class="system-note">Phiên bản này nhận mức Music và Micro trực tiếp từ ba núm điều chỉnh trên thiết bị.</p>
+            <p class="system-note">Mức đã chọn được dùng từ lần bật nguồn tiếp theo. Chọn “Giữ mức đã lưu” để không ép lại âm lượng.</p>
           </div>
 
           <div class="card system-control-card user-mode-card">
@@ -514,7 +511,7 @@
               <button id="btn-mode-apply" type="button" disabled>Áp dụng</button>
               <button id="btn-mode-save" type="button" disabled>Lưu cấu hình hiện tại</button>
             </div>
-            <p class="system-note">Mode lưu EQ nhạc. Âm lượng nhạc, mic và hiệu ứng vẫn luôn theo ba biến trở trên thiết bị.</p>
+            <p class="system-note">Mỗi Mode lưu EQ nhạc, âm lượng nhạc/mic và mức trộn hiệu ứng để có thể gọi lại từ giao diện hoặc OLED.</p>
           </div>
 
           <div class="card system-control-card power-status-card">

@@ -51,6 +51,9 @@ const DSP_CMD_RESET_DEFAULTS = 0x0e;
 const DSP_CMD_MODE_SAVE = 0x0f;
 const DSP_CMD_MODE_APPLY = 0x10;
 const DSP_CMD_SET_STARTUP_LEVELS = 0x11;
+const DSP_CMD_GET_CAPABILITIES = 0x12;
+const DSP_CMD_SET_TOPOLOGY = 0x13;
+const DSP_CMD_SET_OUTPUT_SOURCE = 0x14;
 /* Keep reset requests at least this far apart so the MCU can finish its
  * reset/ACK/config snapshot sequence even if the user taps repeatedly. */
 const RESET_MIN_INTERVAL_MS = 2000;
@@ -65,14 +68,7 @@ const DSP_EVENT_POWER_STATUS = 0x85;
 const DSP_EVENT_READY = 0x86;
 const DSP_EVENT_AUDIO_METER = 0x87;
 const DSP_EVENT_CAPABILITIES = 0x88;
-const DSP_CMD_GET_CAPABILITIES = 0x12;
-const DSP_CMD_SET_TOPOLOGY = 0x13;
-const DSP_CMD_SET_OUTPUT_SOURCE = 0x14;
-const DSP_CAP_CHANNEL_TRIMS = 1 << 0;
-const DSP_CAP_MIC_INPUT_TRIMS = 1 << 1;
-const DSP_CAP_POT_MASTERS = 1 << 2;
 const DSP_CAP_TOPOLOGY_SELECT = 1 << 3;
-const DSP_CAP_THREE_WAY = 1 << 4;
 const DSP_CAP_OUTPUT_SOURCE_SELECT = 1 << 5;
 const BLE_READY_TIMEOUT_MS = 900;
 const BLE_SETUP_RETRY_DELAYS_MS = [150, 350, 800];
@@ -81,48 +77,28 @@ const CONFIG_SYNC_OVERALL_MS = 18000;
 const CONFIG_SYNC_MAX_ATTEMPTS = 3;
 const CONFIG_SYNC_REQUIRED_ITEMS = 67;
 
-/* Bản POT dùng 3 biến trở làm master tổng. Các slider âm lượng là trim
- * riêng từng kênh và vẫn được phép gửi xuống firmware. */
-const ADC_VOLUME_MODE = true;
+/* Chế độ firmware dùng 3 biến trở A20/A21/A22 để điều khiển âm lượng.
+ * Các slider tương ứng chỉ hiển thị giá trị MCU gửi về, không phát lệnh BLE. */
+const ADC_VOLUME_MODE = false;
 const ADC_OWNED_CONTROL_IDS = [
-  'l-gain', 'r-gain', 'sub-gain', 'mic-output-gain', 'fx-master',
+  'l-gain', 'r-gain', 'sub-gain', 'mic-output-gain',
+  'echo-mix', 'rv-mix',
 ];
-const CHANNEL_TRIM_CONTROL_IDS = [
-  'trim-l', 'trim-r', 'trim-sub', 'trim-mic1', 'trim-mic2',
-];
-const CHANNEL_TRIM_MIRRORS = {
-  'trim-mic1': 'mic1-gain',
-  'mic1-gain': 'trim-mic1',
-  'trim-mic2': 'mic2-gain',
-  'mic2-gain': 'trim-mic2',
-};
 
 function applyHardwareVolumeOwnership() {
-  const trimSupported = (firmwareCapabilities & DSP_CAP_CHANNEL_TRIMS) !== 0;
-  const micTrimSupported = (firmwareCapabilities & DSP_CAP_MIC_INPUT_TRIMS) !== 0;
-  const controls = [...new Set([...ADC_OWNED_CONTROL_IDS, ...CHANNEL_TRIM_CONTROL_IDS])];
-  controls.forEach((id) => {
+  ADC_OWNED_CONTROL_IDS.forEach((id) => {
     const control = document.getElementById(id);
     if (!control) return;
     const host = control.closest('label') || control.parentElement;
-    const isMicInputTrim = id === 'trim-mic1' || id === 'trim-mic2';
-    const locked = ADC_OWNED_CONTROL_IDS.includes(id)
-      || (CHANNEL_TRIM_CONTROL_IDS.includes(id)
-        && !(trimSupported && (!isMicInputTrim || micTrimSupported)));
-    control.disabled = locked;
-    control.setAttribute('aria-disabled', locked ? 'true' : 'false');
-    control.title = locked ? 'Thiết bị đang dùng chế độ điều khiển tương thích' : '';
-    host?.classList.toggle('hardware-owned-control', locked);
-    const existingNote = host?.querySelector('.hardware-owned-note');
-    if (locked && host && !existingNote) {
+    control.disabled = ADC_VOLUME_MODE;
+    control.setAttribute('aria-disabled', ADC_VOLUME_MODE ? 'true' : 'false');
+    control.title = ADC_VOLUME_MODE ? 'Đang điều khiển bằng biến trở trên thiết bị' : '';
+    host?.classList.toggle('hardware-owned-control', ADC_VOLUME_MODE);
+    if (ADC_VOLUME_MODE && host && !host.querySelector('.hardware-owned-note')) {
       const note = document.createElement('small');
       note.className = 'hardware-owned-note';
-      note.textContent = ADC_OWNED_CONTROL_IDS.includes(id)
-        ? 'Điều khiển bằng biến trở thiết bị'
-        : 'Cần firmware hỗ trợ cân chỉnh riêng';
+      note.textContent = 'Biến trở thiết bị';
       host.appendChild(note);
-    } else if (!locked && existingNote) {
-      existingNote.remove();
     }
   });
   const topology = document.getElementById('topology-mode');
@@ -479,8 +455,7 @@ function applyBleDisconnectedState(text = 'Chưa kết nối BLE Web') {
   if (configSyncResolve) finishDspConfigSync(false, 'CONFIG sync cancelled: BLE disconnected');
   finishFirmwareReadyWait(false);
   finishCapabilityWait(false);
-  firmwareCapabilities = 0;
-  applyHardwareVolumeOwnership();
+  pendingTopologyMode = null;
   if (saveAckTimer) clearTimeout(saveAckTimer);
   saveAckTimer = null;
   if (resetAckTimer) clearTimeout(resetAckTimer);
@@ -764,13 +739,11 @@ function handleBleDisconnected(event) {
 }
 
 function getWebBluetoothUnavailableReason() {
-  const hostname = (location.hostname || '').toLowerCase();
-  const loopback = ['localhost', '127.0.0.1', '::1'].includes(hostname);
   if (location.protocol === 'file:') {
     return 'BLE bị khóa khi mở file trực tiếp. Hãy mở giao diện bằng HTTPS hoặc localhost.';
   }
-  if (location.protocol === 'http:' && !loopback) {
-    return 'Đang chuyển giao diện sang kết nối HTTPS an toàn. Vui lòng thử lại sau khi trang tải xong.';
+  if (!window.isSecureContext) {
+    return 'BLE bị khóa vì trang không dùng HTTPS. Hãy mở đúng địa chỉ HTTPS của giao diện.';
   }
   try {
     if (window.self !== window.top) {
@@ -778,11 +751,6 @@ function getWebBluetoothUnavailableReason() {
     }
   } catch (_) {
     return 'BLE bị khóa trong cửa sổ nhúng. Hãy mở giao diện trực tiếp ở một tab mới.';
-  }
-  if (!window.isSecureContext) {
-    return location.protocol === 'https:'
-      ? 'Trang đang dùng HTTPS nhưng trình duyệt chưa cấp ngữ cảnh an toàn. Hãy mở trực tiếp https://ta.appdsp.shop trong một tab mới.'
-      : 'Web Bluetooth cần HTTPS hoặc localhost. Hãy mở https://ta.appdsp.shop.';
   }
   try {
     const policy = document.permissionsPolicy || document.featurePolicy;
@@ -796,7 +764,7 @@ function getWebBluetoothUnavailableReason() {
       typeof navigator.bluetooth.requestDevice !== 'function') {
     const isCocCoc = /coc_coc_browser|coccoc/i.test(navigator.userAgent || '');
     return isCocCoc
-      ? 'Cốc Cốc hiện chưa cung cấp Web Bluetooth trong tab này. Hãy cập nhật trình duyệt hoặc mở giao diện bằng Chrome/Edge.'
+      ? 'Cốc Cốc hiện không cung cấp Web Bluetooth cho trang này. Hãy cập nhật Cốc Cốc và mở trực tiếp bằng HTTPS; nếu vẫn lỗi, dùng Chrome hoặc Edge.'
       : 'Trình duyệt hiện không cung cấp Web Bluetooth. Hãy dùng Chrome hoặc Edge trên trang HTTPS.';
   }
   return '';
@@ -994,12 +962,12 @@ function decodeBleStatus(value, bytes) {
   const effects = [];
   const musicDsp = [];
 
-  /*
-   * STATUS bytes 10..13 are saved L/R/Sub/Mic trims. They are not the
-   * physical Music/Mic masters on POT hardware. Master sliders are updated
-   * only by DSP_EVENT_CAPABILITIES, which firmware now re-sends after a knob
-   * move. This prevents a channel trim from overwriting total volume.
-   */
+  if (ADC_VOLUME_MODE) {
+    setControlValueFromMcu('l-gain', bytes[10]);
+    setControlValueFromMcu('r-gain', bytes[11]);
+    setControlValueFromMcu('sub-gain', bytes[12]);
+    setControlValueFromMcu('mic-output-gain', bytes[13]);
+  }
 
   if (features & (1 << 1)) microphones.push('1');
   if (features & (1 << 2)) microphones.push('2');
@@ -1269,11 +1237,6 @@ function setControlValueFromMcu(id, value) {
   if (Number.isFinite(max)) next = Math.min(max, next);
   control.value = String(next);
   if (control._valueEl) control._valueEl.textContent = formatRangeValue(control);
-  const mirror = document.getElementById(CHANNEL_TRIM_MIRRORS[id]);
-  if (mirror) {
-    mirror.value = String(next);
-    if (mirror._valueEl) mirror._valueEl.textContent = formatRangeValue(mirror);
-  }
 }
 
 function applyTopologyUi(mode) {
@@ -1499,8 +1462,7 @@ function applyMcuConfigItem(value, bytes) {
   }
 
   if (command === 0x01 && bytes.length === 5) {
-    const volumeIds = ['trim-l', 'trim-r', 'trim-sub', null,
-      'trim-mic1', 'trim-mic2'];
+    const volumeIds = ['l-gain', 'r-gain', 'sub-gain', 'mic-output-gain'];
     if (volumeIds[bytes[3]]) setControlValueFromMcu(volumeIds[bytes[3]], bytes[4]);
     return true;
   }
@@ -1604,16 +1566,13 @@ function handleBleRxNotification(event) {
         && bytes.length >= 15) {
       invalidateTxDedupe();
       firmwareCapabilities = bytes[3] | (bytes[4] << 8);
-      setControlValueFromMcu('trim-l', bytes[5]);
-      setControlValueFromMcu('trim-r', bytes[6]);
-      setControlValueFromMcu('trim-sub', bytes[7]);
-      setControlValueFromMcu('trim-mic1', bytes[9]);
-      setControlValueFromMcu('trim-mic2', bytes[10]);
-      setControlValueFromMcu('l-gain', bytes[11]);
-      setControlValueFromMcu('r-gain', bytes[11]);
-      setControlValueFromMcu('sub-gain', bytes[11]);
-      setControlValueFromMcu('mic-output-gain', bytes[12]);
-      setControlValueFromMcu('fx-master', bytes[13]);
+      setControlValueFromMcu('l-gain', bytes[5]);
+      setControlValueFromMcu('r-gain', bytes[6]);
+      setControlValueFromMcu('sub-gain', bytes[7]);
+      setControlValueFromMcu('mic-output-gain', bytes[8]);
+      setControlValueFromMcu('mic1-gain', bytes[9]);
+      setControlValueFromMcu('mic2-gain', bytes[10]);
+      setControlValueFromMcu('oled-music-master', bytes[11]);
       setTopologyStatus(bytes[14]);
       if (bytes.length >= 18) {
         [0, 1, 2].forEach((output) => {
@@ -1624,7 +1583,7 @@ function handleBleRxNotification(event) {
       applyHardwareVolumeOwnership();
       finishCapabilityWait(true);
       traceBlePhase('CAPABILITIES',
-        `flags=0x${firmwareCapabilities.toString(16)} master=${bytes[11]}/${bytes[12]}/${bytes[13]}`);
+        `flags=0x${firmwareCapabilities.toString(16)} musicMaster=${bytes[11]} topology=${bytes[14]}`);
       return;
     }
     if (bytes[0] === 0xa5 && bytes[1] === 0x80 && bytes.length >= 4) {
@@ -2032,8 +1991,6 @@ function buildBlePacket(tag) {
   const volumeTargets = {
     'l-gain': 0, 'r-gain': 1, 'sub-gain': 2, 'mic-output-gain': 3,
     'mic1-gain': 4, 'mic2-gain': 5,
-    'trim-l': 0, 'trim-r': 1, 'trim-sub': 2,
-    'trim-mic1': 4, 'trim-mic2': 5,
   };
   const volumeMatch = tag.match(/^([^:]+):(\d+(?:\.\d+)?)$/);
   if (volumeMatch && volumeTargets[volumeMatch[1]] != null) {
@@ -2180,9 +2137,7 @@ async function syncAfterResetDefaults() {
       ? `Âm lượng nhạc sau RESET được đặt an toàn ở ${RESET_MUSIC_LEVEL_PERCENT}% cho cả 3 kênh`
       : `Âm lượng nhạc sau RESET: ${RESET_MUSIC_LEVEL_PERCENT}% cho cả 3 kênh`);
   }
-  if (firmwareCapabilities & DSP_CAP_CHANNEL_TRIMS) {
-    await requestFirmwareCapabilities();
-  }
+  await requestFirmwareCapabilities();
   renderMcuConfigOnInterface();
 }
 
@@ -2356,8 +2311,7 @@ function flushControlTx(tag, coalesceKey) {
 function getControlTxProfile(control) {
   const id = control?.id || '';
   if (['l-gain', 'r-gain', 'sub-gain', 'mic-output-gain',
-    'mic1-gain', 'mic2-gain', 'trim-l', 'trim-r', 'trim-sub',
-    'trim-mic1', 'trim-mic2'].includes(id)) {
+    'mic1-gain', 'mic2-gain'].includes(id)) {
     return { key: `volume:${id}`, delay: 55 };
   }
   if (id.startsWith('echo-') || id.startsWith('rv-')) {
@@ -2458,8 +2412,7 @@ function controlHintUnit(control) {
   const field = String(control.dataset.field || '').toLowerCase();
   if (field === 'fc') return ' Hz';
   if (field === 'gain') return ' dB';
-  if (id === 'l-gain' || id === 'r-gain' || id === 'sub-gain' ||
-      id === 'mic-output-gain' || id === 'mic1-gain' || id === 'mic2-gain') return '%';
+  if (id === 'l-gain' || id === 'r-gain' || id === 'sub-gain' || id === 'mic-output-gain') return '%';
   if (id.includes('ratio') || label.includes('tỷ lệ nén')) return ':1';
   if (id.includes('freq') || id === 'dyn-low-freq' || id === 'dyn-high-freq' || id === 'mic-afb-freq' || label.includes('tần số')) return ' Hz';
   if (id.includes('delay') || id.includes('attack') || id.includes('release') || label.includes('(ms)') || label.includes('trễ')) return ' ms';
@@ -3321,8 +3274,6 @@ document.querySelectorAll('input[type="range"]:not(.eq-band), select').forEach((
   if (el.matches('input[type="range"]')) {
     el.addEventListener('input', () => {
       if (el.disabled || (ADC_VOLUME_MODE && ADC_OWNED_CONTROL_IDS.includes(el.id))) return;
-      const mirror = CHANNEL_TRIM_MIRRORS[el.id];
-      if (mirror) setControlValueFromMcu(mirror, el.value);
       const profile = getControlTxProfile(el);
       scheduleControlTx(`${el.id}:${el.value}`, profile.key, profile.delay);
     });
@@ -3337,8 +3288,6 @@ document.querySelectorAll('input[type="range"]:not(.eq-band), select').forEach((
       sendTx(`output-source:${el.dataset.outputIndex}:${el.value}`);
       return;
     }
-    const mirror = CHANNEL_TRIM_MIRRORS[el.id];
-    if (mirror) setControlValueFromMcu(mirror, el.value);
     // Các select còn lại (KC, preset EQ, Mode, mức khởi động) có bộ xử lý riêng
     // hoặc không có lệnh; gửi ở đây chỉ làm thanh trạng thái báo "unsupported control".
     if (!el.matches('input[type="range"]')) return;
