@@ -6100,6 +6100,9 @@ const OLED_FLAP_LOG_MS = 30000; // dây chập chờn: gộp lại, tối đa m�
 let oledDownPrev = null; // null = chưa nhận gói nào từ lần kết nối này
 let oledFlapPending = 0;
 let oledFlapLogAt = -Infinity;
+const OLED_DOWN_REPEAT_MS = 10000; // OLED vẫn mất: nhắc lại để dòng báo không bị trôi mất
+let oledDownSince = 0;
+let oledDownLogAt = 0;
 
 function oledHealthReport(flags) {
   const down = (flags & 8) !== 0;
@@ -6107,6 +6110,11 @@ function oledHealthReport(flags) {
   if (down && !oledDownPrev) {
     appendRxLog(`Màn hình OLED không phản hồi: ${OLED_WIRE_HINT}`);
     drops = Math.max(0, drops - 1); // lần rớt này chính là lần vừa báo
+    oledDownSince = Date.now();
+    oledDownLogAt = oledDownSince;
+  } else if (down && Date.now() - oledDownLogAt >= OLED_DOWN_REPEAT_MS) {
+    appendRxLog(`Màn hình OLED vẫn chưa phản hồi (đã ${Math.round((Date.now() - oledDownSince) / 1000)} giây): ${OLED_WIRE_HINT}`);
+    oledDownLogAt = Date.now();
   } else if (!down && oledDownPrev) {
     appendRxLog('Màn hình OLED đã phản hồi lại.');
   }
