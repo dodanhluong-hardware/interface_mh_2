@@ -6345,7 +6345,7 @@ function addCodeBadges() {
   };
   const baseBuild = buildBlePacket;
   buildBlePacket = function (tag) {
-    const m = /^shop-op:([1-3]):([0-4])$/.exec(tag);
+    const m = /^shop-op:([1-3]):([0-5])$/.exec(tag);
     if (m) { lastPacketError = ''; return Uint8Array.of(0xa5, DSP_CMD_SHOP, Number(m[1]), Number(m[2])); }
     return baseBuild(tag);
   };
@@ -6387,4 +6387,101 @@ function addCodeBadges() {
   };
 }
 buildOpenList();
+renderVxUi();
+
+/* ===== 20261213: Độ nhạy đầu vào Mic 1, Mic 2, AUX (firmware -143, mã open-adc) =====
+ * ext 0x87/0x88/0x89 = nấc PGA 0..31 của chip (0 = nhạy nhất). Trang 4: byte 4 định dạng, 5..7 nấc đang dùng,
+ * 8..10 nấc mặc định của firmware, 11 = đầu vào có mặt (bit0 Mic1, bit1 Mic2, bit2 AUX).
+ * Thanh trượt hiện theo dB (bảng gain trong audio_adc.h), kéo sang phải = nhạy hơn. */
+const DSP_CAP_ADC_PGA = 1 << 15;
+const ADC_INPUTS = ['Mic 1', 'Mic 2', 'AUX'];
+// dB theo bảng của chip: cột Mic dùng cho Mic 1/2, cột LineIn cho AUX
+const ADC_DB_MIC = [21.14, 19.76, 18.29, 17.04, 15.94, 14.67, 13.56, 12.12, 10.89, 9.48, 7.98, 6.48, 5.19, 4.07, 2.78, 1.52,
+  0.42, -0.86, -1.98, -3.19, -4.46, -5.57, -6.85, -8.1, -9.3, -10.56, -11.82, -13.08, -14.42, -15.7, -17, -18.29];
+const ADC_DB_AUX = [13.25, 12.26, 11.37, 10.31, 9.365, 8.313, 7.198, 6.21, 5.323, 4.519, 3.436, 2.4737, 1.6074, 0.5723, -0.352, -1.32,
+  -2.249, -3.248, -4.143, -5.082, -6.045, -7.014, -7.885, -8.76, -9.71, -10.69, -11.58, -12.49, -13.52, -14.43, -15.34, -16.3];
+ADC_INPUTS.forEach((_, i) => { EXT_ID[`adc${i}`] = 0x87 + i; });
+VX_CODES[0x503a0a75] = 'adc'; // extCodeHash('open-adc')
+VX_STORE.adc = 'spAdcUnlocked';
+VX_NAMES.adc = 'Độ nhạy đầu vào';
+try { if (localStorage.getItem(VX_STORE.adc) === '1') vxUnlocked.add('adc'); } catch (_) { /* bỏ qua */ }
+let adcState = null; // null = chưa đọc được trang 4
+let adcRetry = 0;
+let adcUi = null;
+
+function adcDb(input, index) {
+  const db = (input === 2 ? ADC_DB_AUX : ADC_DB_MIC)[index];
+  return minus(`${db > 0 ? '+' : ''}${db.toFixed(1)} dB`);
+}
+
+function buildAdcUi() {
+  if (adcUi || !vxUi.gate) return;
+  const card = vxCard('adc', `Độ nhạy đầu vào ${codeBadge()}`, '<div class="ext-sliders"></div>'
+    + '<div class="tone-cal-actions"><button type="button" class="vx-default">Về mặc định</button></div>'
+    + '<p class="system-note">Chỉnh độ nhạy ngay ở cổng vào analog, trước khi tín hiệu được chuyển sang số. Kéo sang phải là nhạy hơn. '
+    + 'Dòng <strong>Mức tín hiệu đầu vào</strong> trong nhật ký báo <strong>yếu</strong> thì tăng; báo <strong>lớn</strong>, <strong>quá lớn</strong> hoặc nghe rè ở mọi mức âm lượng thì giảm. '
+    + 'Đổi độ nhạy mic thì Cổng tiếng mic và Nén mic có thể phải chỉnh lại. Số dB lấy theo bảng của chip, mic thực tế có thể lệch vài dB. '
+    + '<strong>Về mặc định</strong>: về mặc định cửa hàng nếu đã lưu, chưa lưu thì về mức gốc của firmware. Bấm <strong>Lưu</strong> để giữ.</p>');
+  vxUi.ns.card.after(card);
+  const host = card.querySelector('.ext-sliders');
+  const sliders = ADC_INPUTS.map((name, i) => extSlider(host, {
+    label: name, min: 0, max: 31, step: 1,
+    fmt: (x) => `${adcDb(i, 31 - x)}${adcState && adcState.def[i] === 31 - x ? ' (mặc định)' : ''}`,
+    onInput: (x) => { if (adcState) adcState.idx[i] = 31 - x; sendExt(`adc${i}`, 31 - x); },
+  }));
+  card.querySelector('.vx-default').addEventListener('click', () => sendShopOp(3, 5));
+  adcUi = { card, body: card.querySelector('.vx-body'), sliders };
+}
+
+function renderAdcUi() {
+  buildAdcUi();
+  if (!adcUi) return;
+  adcUi.card.hidden = !vxUnlocked.has('adc');
+  const ok = connected && vxCap(DSP_CAP_ADC_PGA) && adcState != null;
+  const note = adcUi.card.querySelector('.vx-note');
+  note.hidden = ok;
+  note.textContent = !connected ? 'Kết nối mạch để chỉnh.'
+    : !vxCap(DSP_CAP_ADC_PGA) ? 'Firmware trên máy này chưa hỗ trợ (cần bản -143 trở lên).'
+      : 'Đang đọc thông số từ mạch...';
+  extDim(adcUi.body, !ok);
+  adcUi.sliders.forEach((sl, i) => {
+    const row = sl.input.closest('.ext-slider');
+    if (row) row.style.display = ok && !(adcState.present & (1 << i)) ? 'none' : ''; // đầu vào không có trên bản build này
+    if (ok) sl.set(31 - adcState.idx[i]);
+  });
+  vxLockRow('adc');
+}
+
+{
+  const baseParse = parseExtSnapshot;
+  parseExtSnapshot = function (bytes) {
+    if (bytes.length >= 20 && bytes[3] === 4) {
+      const valid = bytes[4] >= 1 && [5, 6, 7, 8, 9, 10].every((k) => bytes[k] <= 31);
+      adcState = valid ? { idx: [bytes[5], bytes[6], bytes[7]], def: [bytes[8], bytes[9], bytes[10]], present: bytes[11] } : null;
+      renderAdcUi();
+      return !!extState;
+    }
+    if (!extState) adcRetry = 0; // kết nối mới
+    const r = baseParse(bytes);
+    if (r && bytes[3] === 0 && vxCap(DSP_CAP_ADC_PGA) && adcState == null) {
+      // Trang 4 là trang cuối: chưa thấy thì hỏi lại (tối đa 3 lần), sau lượt hỏi lại trang 3.
+      setTimeout(() => {
+        if (connected && adcState == null && adcRetry < 3) { adcRetry++; sendTx('ext-get'); }
+      }, 3500);
+    }
+    return r;
+  };
+  const baseRenderVx = renderVxUi;
+  renderVxUi = function (...args) {
+    const r = baseRenderVx(...args);
+    renderAdcUi();
+    return r;
+  };
+  const baseDisc = applyBleDisconnectedState;
+  applyBleDisconnectedState = function (...args) {
+    adcState = null;
+    adcRetry = 0;
+    return baseDisc(...args);
+  };
+}
 renderVxUi();
