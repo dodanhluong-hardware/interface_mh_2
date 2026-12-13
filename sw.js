@@ -1,4 +1,4 @@
-const CACHE_NAME = 'dsp-interface-oled-v98-fxcurve-20261209';
+const CACHE_NAME = 'dsp-interface-oled-v103-shop-20261213';
 const ASSETS = [
   './',
   './index.html',
