@@ -5742,7 +5742,7 @@ const VX_STORE = { gate: 'spGateUnlocked', ns: 'spNsUnlocked', idle: 'spIdleUnlo
 const VX_NAMES = { gate: 'Cổng tiếng mic', ns: 'Giảm nhiễu mic (thử nghiệm)', idle: 'Im lặng khi không dùng' };
 const VX_TAB = (id) => (id === 'pregain' ? 'Kênh Trái, Phải, Sub và Mic'
   : id === 'auxgate' ? 'Xử lý nhạc'
-    : ['idle', 'prio', 'shop'].includes(id) ? 'Hệ thống' : 'Mic');
+    : ['idle', 'prio', 'shop', 'limit', 'start'].includes(id) ? 'Hệ thống' : 'Mic');
 const IDLE_DEFAULT = { idleThr: -70, idleHold: 2000, idleDac: 1 };
 const vxUnlocked = new Set();
 Object.entries(VX_STORE).forEach(([id, key]) => {
@@ -6658,6 +6658,170 @@ function renderX2Ui() {
     x2State = null;
     x2LastPage = null;
     x2Retry = 0;
+    return baseDisc(...args);
+  };
+}
+renderVxUi();
+
+/* ===== 20261213: Ngưỡng limiter (open-limit), Bù âm lượng mic (open-makeup), Khoảng dư EQ mic (open-microom),
+ * Cổng tiếng mic nâng cao (open-gatepro), Âm lượng lúc bắt đầu (open-start), firmware -145 =====
+ * ext 0x98..0x9D trần limiter (biên độ 4096..32767), 0x9E bù Q12, 0x9F hạ trước EQ Q15, 0xA0 bù lại Q12,
+ * 0xA1 attack ms, 0xA2 khoảng đóng dB, 0xA3 % nhạc BT khi kết nối, 0xA4 % 3 kênh sau Reset. Đọc ở trang 6, 7. */
+for (let k = 0; k < 6; k++) EXT_ID[`lim${k}`] = 0x98 + k;
+Object.assign(EXT_ID, { makeup: 0x9e, micRoom: 0x9f, micRec: 0xa0, gAtk: 0xa1, gHyst: 0xa2, a2dpStart: 0xa3, musicReset: 0xa4 });
+const X3_IDS = { limit: 0x0a927898, makeup: 0x9ea73a16, microom: 0xc2f5048f, gatepro: 0xf259a7b5, start: 0xac6a2b6b };
+Object.entries(X3_IDS).forEach(([id, hash]) => { VX_CODES[hash] = id; }); // extCodeHash('open-limit' / 'open-makeup' / 'open-microom' / 'open-gatepro' / 'open-start')
+Object.assign(VX_STORE, { limit: 'spLimitUnlocked', makeup: 'spMakeupUnlocked', microom: 'spMicRoomUnlocked', gatepro: 'spGateProUnlocked', start: 'spStartUnlocked' });
+Object.assign(VX_NAMES, { limit: 'Ngưỡng limiter', makeup: 'Bù âm lượng mic', microom: 'Khoảng dư EQ mic', gatepro: 'Cổng tiếng mic nâng cao', start: 'Âm lượng lúc bắt đầu' });
+Object.keys(X3_IDS).forEach((id) => {
+  try { if (localStorage.getItem(VX_STORE[id]) === '1') vxUnlocked.add(id); } catch (_) { /* bỏ qua */ }
+});
+const X3_LIMIT_NAMES = ['Tổng trước EQ (kiểu 3 kênh)', 'Đầu ra từng loa', 'Mic sau EQ', 'Vào Echo/Reverb', 'Mic ra loa', 'Mic cộng tiếng vang'];
+let x3State = null; // gộp trang 6 và 7
+let x3Pages = 0; // bit 0 = trang 6, bit 1 = trang 7
+let x3Retry = 0;
+let x3Ui = null;
+
+const x3Db = (raw, unity) => Math.round(200 * Math.log10(raw / unity)) / 10;
+const x3Raw = (db, unity, lo, hi) => Math.min(hi, Math.max(lo, Math.round(unity * 10 ** (db / 20))));
+const x3FmtDb = (x) => minus(`${x > 0 ? '+' : ''}${x.toFixed(1)} dB`);
+
+function x3Supported() {
+  return x2Supported() && x2LastPage >= 7;
+}
+
+function x3Note() {
+  if (!connected) return 'Kết nối mạch để chỉnh.';
+  if (!vxCap(DSP_CAP_ADC_PGA) || (x2LastPage != null && x2LastPage < 7)) return 'Firmware trên máy này chưa hỗ trợ (cần bản -145 trở lên).';
+  return 'Đang đọc thông số từ mạch...';
+}
+
+function x3Card(id, title, html, anchor) {
+  const card = vxCard(id, `${title} ${codeBadge()}`, `<div class="ext-sliders"></div>${html}`
+    + '<div class="tone-cal-actions"><button type="button" class="vx-default">Về mặc định</button></div>');
+  if (['limit', 'start'].includes(id)) card.classList.add('system-control-card');
+  anchor.after(card);
+  return { card, body: card.querySelector('.vx-body'), sliders: {}, host: card.querySelector('.ext-sliders') };
+}
+
+function x3Slider(ui, key, opt, toRaw) {
+  ui.sliders[key] = extSlider(ui.host, { ...opt, onInput: (x) => { const raw = toRaw(x); if (x3State) x3State[key] = raw; sendExt(key, raw); } });
+}
+
+function buildX3Ui() {
+  if (x3Ui) return;
+  const shop = document.getElementById('shop-card');
+  const vocal = document.getElementById('vocal-card');
+  const gate = vxUi.gate?.card;
+  if (!shop || !vocal || !gate) return;
+  const start = x3Card('start', 'Âm lượng lúc bắt đầu',
+    '<p class="system-note"><strong>Nhạc Bluetooth khi mới kết nối</strong>: áp dụng mỗi lần điện thoại kết nối (nhạc AUX không đổi). '
+    + '<strong>3 kênh sau Đặt lại thông số</strong>: mức Trái/Phải/Sub khi bấm Đặt lại thông số lúc chưa lưu mặc định cửa hàng; số này được giữ qua lần Đặt lại đó. '
+    + 'Reset xuất xưởng đưa cả hai về mặc định (100 %, 40 %). Bấm <strong>Lưu</strong> để giữ.</p>', shop);
+  x3Slider(start, 'a2dpStart', { label: 'Nhạc Bluetooth khi mới kết nối', min: 0, max: 100, step: 1, fmt: (x) => `${x} %` }, (x) => x);
+  x3Slider(start, 'musicReset', { label: '3 kênh sau Đặt lại thông số', min: 0, max: 100, step: 1, fmt: (x) => `${x} %` }, (x) => x);
+  const limit = x3Card('limit', 'Ngưỡng limiter',
+    '<p class="system-note">Mức tối đa trước khi limiter nén lại để chống méo (0 dB là mức to nhất của tín hiệu số). Gần 0 dB thì to hơn nhưng dễ vỡ tiếng khi mở lớn; '
+    + 'thấp hơn thì an toàn hơn nhưng bị nén sớm. Chỉ chỉnh khi nghe thấy méo hoặc tiếng bị bóp. '
+    + 'Mặc định: −0.8, −0.8, −2.3, −2.7, −1.4, −1.4 dB. Bấm <strong>Lưu</strong> để giữ.</p>', start.card);
+  X3_LIMIT_NAMES.forEach((label, k) => x3Slider(limit, `lim${k}`, { label, min: -18, max: 0, step: 0.1, fmt: x3FmtDb }, (x) => x3Raw(x, 32767, 4096, 32767)));
+  const makeup = x3Card('makeup', 'Bù âm lượng mic',
+    '<p class="system-note">Tiếng mic (đã có Echo, Reverb và âm lượng Mic) được nâng thêm mức này trước khi ra loa; limiter "Mic ra loa" chặn méo. '
+    + 'Tăng thì mic to hơn nhưng dễ hú. Mặc định +9.5 dB. Bấm <strong>Lưu</strong> để giữ.</p>', vocal);
+  x3Slider(makeup, 'makeup', { label: 'Bù sau hiệu ứng', min: -12, max: 12, step: 0.5, fmt: x3FmtDb }, (x) => x3Raw(x, 4096, 1024, 16384));
+  const room = x3Card('microom', 'Khoảng dư EQ mic',
+    '<p class="system-note">Tiếng mic được hạ xuống trước EQ để các dải EQ nâng lên không bị vỡ, sau EQ được bù lại tự động (không vượt mức an toàn). '
+    + 'Để hai số gần bằng nhau thì mic to như cũ; chênh nhau thì mic to hoặc nhỏ đi đúng phần chênh. Mặc định −12 dB và +12 dB. Bấm <strong>Lưu</strong> để giữ.</p>', makeup.card);
+  x3Slider(room, 'micRoom', { label: 'Hạ trước EQ', min: -18, max: 0, step: 0.5, fmt: x3FmtDb }, (x) => x3Raw(x, 32767, 4096, 32767));
+  x3Slider(room, 'micRec', { label: 'Bù lại tối đa', min: 0, max: 18, step: 0.5, fmt: x3FmtDb }, (x) => x3Raw(x, 4096, 4096, 32767));
+  const gpro = x3Card('gatepro', 'Cổng tiếng mic nâng cao',
+    '<p class="system-note">Dùng cùng thẻ Cổng tiếng mic. <strong>Tốc độ mở</strong> nhỏ thì không mất chữ đầu nhưng có thể nghe "bụp"; lớn thì mở êm hơn. '
+    + '<strong>Khoảng đóng</strong>: cổng đóng khi tiếng thấp hơn ngưỡng mở chừng này; lớn thì khó đóng khi hát nhỏ, nhỏ quá thì cổng đóng mở liên tục. '
+    + 'Mặc định 6 ms, 6 dB. Bấm <strong>Lưu</strong> để giữ.</p>', gate);
+  x3Slider(gpro, 'gAtk', { label: 'Tốc độ mở', min: 1, max: 200, step: 1, fmt: (x) => `${x} ms` }, (x) => x);
+  x3Slider(gpro, 'gHyst', { label: 'Khoảng đóng', min: 1, max: 20, step: 1, fmt: (x) => `${x} dB` }, (x) => x);
+  x3Ui = { limit, makeup, microom: room, gatepro: gpro, start };
+  [['limit', 9], ['makeup', 10], ['microom', 11], ['gatepro', 12], ['start', 13]].forEach(([id, group]) => {
+    x3Ui[id].card.querySelector('.vx-default').addEventListener('click', () => sendShopOp(3, group));
+  });
+}
+
+function renderX3Ui() {
+  buildX3Ui();
+  if (!x3Ui) return;
+  const ok = connected && x3Supported() && x3Pages === 3;
+  Object.entries(x3Ui).forEach(([id, ui]) => {
+    ui.card.hidden = !vxUnlocked.has(id);
+    const note = ui.card.querySelector('.vx-note');
+    note.hidden = ok;
+    note.textContent = x3Note();
+    extDim(ui.body, !ok);
+    vxLockRow(id);
+  });
+  if (!ok) return;
+  const s = x3State;
+  for (let k = 0; k < 6; k++) x3Ui.limit.sliders[`lim${k}`].set(x3Db(s[`lim${k}`], 32767));
+  x3Ui.makeup.sliders.makeup.set(x3Db(s.makeup, 4096));
+  x3Ui.microom.sliders.micRoom.set(x3Db(s.micRoom, 32767));
+  x3Ui.microom.sliders.micRec.set(x3Db(s.micRec, 4096));
+  x3Ui.gatepro.sliders.gAtk.set(s.gAtk);
+  x3Ui.gatepro.sliders.gHyst.set(s.gHyst);
+  x3Ui.start.sliders.a2dpStart.set(s.a2dpStart);
+  x3Ui.start.sliders.musicReset.set(s.musicReset);
+  // Bản 3 núm: mức 3 kênh do núm vặn giữ, firmware báo không dùng số này.
+  x3Ui.start.sliders.musicReset.input.closest('.ext-slider').hidden = !s.musicResetOn;
+}
+
+{
+  const baseParse = parseExtSnapshot;
+  parseExtSnapshot = function (bytes) {
+    if (bytes.length >= 20 && (bytes[3] === 6 || bytes[3] === 7)) {
+      const v = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+      if (bytes[4] >= 1) {
+        x3State = x3State || {};
+        if (bytes[3] === 6) {
+          for (let k = 0; k < 6; k++) x3State[`lim${k}`] = v.getUint16(5 + 2 * k, true);
+          x3State.makeup = v.getUint16(17, true);
+          x3Pages |= 1;
+        } else {
+          Object.assign(x3State, {
+            micRoom: v.getUint16(5, true), micRec: v.getUint16(7, true), gAtk: bytes[9], gHyst: bytes[10],
+            a2dpStart: bytes[11], musicReset: bytes[12], musicResetOn: bytes[13] === 1,
+          });
+          x3Pages |= 2;
+        }
+      }
+      renderX3Ui();
+      return !!extState;
+    }
+    if (!extState) x3Retry = 0; // kết nối mới
+    const r = baseParse(bytes);
+    if (bytes[3] === 4) renderX3Ui();
+    if (r && bytes[3] === 0 && vxCap(DSP_CAP_ADC_PGA)) {
+      // Trang 6, 7 là trang cuối của -145: thiếu thì hỏi lại (tối đa 3 lần).
+      setTimeout(() => {
+        if (connected && x3Supported() && x3Pages !== 3 && x3Retry < 3) { x3Retry++; sendTx('ext-get'); }
+      }, 5000);
+    }
+    return r;
+  };
+  const baseBuild = buildBlePacket;
+  buildBlePacket = function (tag) {
+    const m = /^shop-op:3:(9|1[0-3])$/.exec(tag);
+    if (m) { lastPacketError = ''; return Uint8Array.of(0xa5, DSP_CMD_SHOP, 3, Number(m[1])); }
+    return baseBuild(tag);
+  };
+  const baseRenderVx = renderVxUi;
+  renderVxUi = function (...args) {
+    const r = baseRenderVx(...args);
+    renderX3Ui();
+    return r;
+  };
+  const baseDisc = applyBleDisconnectedState;
+  applyBleDisconnectedState = function (...args) {
+    x3State = null;
+    x3Pages = 0;
+    x3Retry = 0;
     return baseDisc(...args);
   };
 }
