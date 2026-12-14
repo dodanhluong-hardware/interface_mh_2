@@ -6969,3 +6969,78 @@ function renderX4Ui() {
   };
 }
 renderVxUi();
+
+/* ===== 20261214: Đo trực tiếp của Im lặng khi không dùng (firmware -147, gói 0x8C mỗi lần gửi trạng thái nguồn) =====
+ * Cho thấy mức tiếng ra loa mà mạch so với Ngưỡng, loa đang mở hay đã im, ampli bật hay tắt; ghi Nhật ký khi đổi. */
+const DSP_EVENT_IDLE_STATUS = 0x8c;
+let idleLive = null; // gói gần nhất
+
+const idleDb = (d) => (d <= -96 ? 'im hẳn' : d <= -91 ? 'dưới −90 dB' : minus(`${d} dB`));
+
+function renderIdleLive() {
+  const card = vxUi.idle?.card;
+  if (!card) return;
+  let box = card.querySelector('.idle-live');
+  if (!box) {
+    box = document.createElement('div');
+    box.className = 'idle-live';
+    box.innerHTML = '<p class="system-note idle-live-now"></p><p class="system-note idle-live-hint"></p>';
+    card.querySelector('.vx-body .tone-cal-actions')?.before(box);
+  }
+  box.hidden = !(connected && idleLive);
+  if (box.hidden) return;
+  const s = idleLive;
+  const state = !s.on ? 'chưa bật' : s.closed ? (s.gainZero ? 'đã im' : 'đang hạ tiếng') : s.counting ? 'đang đếm thời gian chờ' : 'đang phát';
+  box.querySelector('.idle-live-now').innerHTML = `<strong>Mạch đang đo</strong> (1 giây gần nhất): tiếng ra loa cao nhất <strong>${idleDb(s.out)}</strong>`
+    + ` (nhạc ${idleDb(s.music)}, mic ${idleDb(s.vocal)}), Ngưỡng ${minus(`${s.thr} dB`)}. Loa: <strong>${state}</strong>`
+    + `${s.amp ? ', ampli: <strong>đã tắt</strong>' : ''}.`
+    + (s.closeCount ? ` Lần im gần nhất: ${s.path === 1 ? 'nhạc đã dừng' : 'nhạc nhỏ'}, chờ ${s.holdMs} ms.` : '');
+  const hint = box.querySelector('.idle-live-hint');
+  const noisy = s.on && !s.closed && s.out > s.thr;
+  hint.hidden = !noisy;
+  hint.textContent = noisy ? `Tiếng ra loa đang cao hơn Ngưỡng nên loa không tự im được${s.vocal >= s.out - 1 ? ' (chủ yếu là tiếng xì của mic: bật Cổng tiếng mic sẽ hạ được)' : ''}. `
+    + `Nâng Ngưỡng lên khoảng ${minus(`${Math.min(-50, s.out + 6)} dB`)} hoặc giảm nguồn xì.` : '';
+}
+
+function applyIdleStatus(b) {
+  const v = new DataView(b.buffer, b.byteOffset, b.byteLength);
+  const s = {
+    on: !!(b[3] & 1), closed: !!(b[3] & 2), amp: !!(b[3] & 4), silent: !!(b[3] & 8), counting: !!(b[3] & 16), gainZero: !!(b[3] & 32),
+    out: v.getInt8(4), music: v.getInt8(5), vocal: v.getInt8(6), thr: v.getInt8(7),
+    closeCount: b[8], openCount: b[9], path: b[10], holdMs: v.getUint16(11, true), openDb: v.getInt8(13),
+  };
+  const prev = idleLive;
+  idleLive = s;
+  if (prev) {
+    if (s.closeCount !== prev.closeCount) appendRxLog(`Loa im (${s.path === 1 ? 'nhạc đã dừng' : 'nhạc nhỏ'}): chờ ${s.holdMs} ms dưới ngưỡng ${minus(`${s.thr} dB`)}`);
+    if (s.openCount !== prev.openCount) appendRxLog(`Loa mở lại: có tiếng ${idleDb(s.openDb)}`);
+    if (s.amp !== prev.amp) appendRxLog(s.amp ? 'Ampli tắt (loa đã im)' : 'Ampli bật lại');
+  }
+  renderIdleLive();
+}
+
+{
+  const baseRx = handleBleRxNotification;
+  handleBleRxNotification = function (event) {
+    const dv = event?.target?.value;
+    if (dv && dv.byteLength >= 14 && dv.getUint8(0) === 0xa5 && dv.getUint8(1) === DSP_EVENT_IDLE_STATUS) {
+      applyIdleStatus(new Uint8Array(dv.buffer, dv.byteOffset, dv.byteLength));
+      return undefined;
+    }
+    return baseRx(event);
+  };
+  const baseRenderVx = renderVxUi;
+  renderVxUi = function (...args) {
+    const r = baseRenderVx(...args);
+    renderIdleLive();
+    return r;
+  };
+  const baseDisc = applyBleDisconnectedState;
+  applyBleDisconnectedState = function (...args) {
+    idleLive = null;
+    const r = baseDisc(...args);
+    renderIdleLive();
+    return r;
+  };
+}
+renderVxUi();
