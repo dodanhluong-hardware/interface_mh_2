@@ -4413,3 +4413,5 @@ textarea[hidden] + .copy-row, textarea:not([readonly]) + .copy-row { display: no
 .x2-cut-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-weight: 600; }
 .idle-live { margin: 8px 0; padding: 8px 10px; border-radius: 8px; background: rgba(232, 197, 106, 0.08); }
 .idle-live-hint { color: #e8a84a; }
+/* x5b: .system-control-card label is a grid; keep checkbox + text on one line */
+.system-control-card label.ext-check { display: flex; align-items: center; gap: 8px; }
